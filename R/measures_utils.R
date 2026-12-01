@@ -31,7 +31,7 @@ calcular_desigualtat_data_by_vars <- function(gdp_data, ge_data, pop_data, tipus
   return(resultat)
 }
 
-afegir_desigualtat_full_data <- function(data, group_cols) {
+add_global_data <- function(data, group_cols) {
   data |> group_by(across({{ group_cols }})) |> mutate(
       mu_global = sum(gdp * population_share),
       total_population = sum(population),

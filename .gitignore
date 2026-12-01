@@ -1,2 +1,11 @@
-*.csv
-*.xlsx
+# Input data
+input_data/*
+!input_data/.gitkeep
+!input_data/wiidglobal_6.xlsx
+
+# Results
+results/*
+!results/.gitkeep
+!results/plots/
+results/plots/*
+!results/plots/.gitkeep

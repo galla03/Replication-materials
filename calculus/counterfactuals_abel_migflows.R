@@ -1,7 +1,3 @@
-#=====================================
-
-#=====================================
-
 ## 0. SET UP
 # Set up the commun enviorment and load the functionality in /R folder.
 source("00_setup.R")
@@ -29,7 +25,7 @@ income_population_join <- inner_join(population_data, income_data, by = c("c3" ,
 
 permus_matrix <- permuteGeneral(c(0,1), 4, TRUE)
 
-income_population_join <- afegir_desigualtat_full_data(income_population_join, year)
+income_population_join <- add_global_data(income_population_join, year)
 
 common_countries <- intersect( income_population_join$c3, migration_table$c3_orig )
 migration_table <- migration_table |> filter(c3_orig %in% common_countries, c3_dest %in% common_countries)  |> arrange(year, c3_orig, c3_dest) |> na.omit()

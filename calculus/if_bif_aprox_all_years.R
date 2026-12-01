@@ -26,7 +26,7 @@ population_gdp <- inner_join(population_data, income_data, by = c("c3", "year"))
   mutate(popu_dif = lead(population) - population) |> 
   ungroup()
 
-population_gdp <- afegir_desigualtat_full_data(population_gdp, group_cols = year)
+population_gdp <- add_global_data(population_gdp, group_cols = year)
 population_gdp <- population_gdp |> filter(year %in% target_years)
 
 population_gdp <- population_gdp |> group_by(year) |> mutate( "if_{ge_theta}" := if_discret(

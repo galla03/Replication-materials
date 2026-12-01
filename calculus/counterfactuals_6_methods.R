@@ -1,29 +1,33 @@
-
+# This script estimates the contributions of GDP, within-country inequality,
+# migration and natural population growth to changes in global income inequality using counterfactual decompositions.
 
 ## 0. SET UP
-# Set up the commun enviorment and load the functionality in /R folder.
+# Set up the common enviornment and load the functionality in /R folder.
 source("00_setup.R")
+library("arrangements")
 
-# Set up commun variables.
-flows_estiamtes <-  c("sd_drop_neg", "da_min_open", "sd_rev_neg", "mig_rate", "da_min_closed", "da_pb_closed")
+# Set up common variables.
+flows_estimates <-  c("sd_drop_neg", "da_min_open", "sd_rev_neg", "mig_rate", "da_min_closed", "da_pb_closed")
 target_years <- seq(from = 1990, to = 2023, by = 5)
+
+permutations(r = 3, n = 3, v=1:3)
 
 ## 1. LOAD AND PREPARE DATA
 
-migration_table <- read_xlsx("input_data/bilat_mig.xlsx", col_names = TRUE)
+migration_table <- data.frame(read.csv("input_data/bilat_mig.csv"))
 migration_table <- migration_table |> rename(year = year0, c3_orig = orig, c3_dest = dest)
 
 population_data <- get_population_data(data_file_path = "input_data/WPP2024_GEN_F01_DEMOGRAPHIC_INDICATORS_FULL.xlsx", trg_years = target_years)
 
 income_data <- get_income_data( data_file_path = "input_data/wiidglobal_6.xlsx", filters = list(year = target_years))
 
-# Join the population and income (and inequalities within country) databases. And add the 
+# Join the population and income (and inequalities within-country) databases. And add the global data for each year (total population, inequality and gdp.)
 
 population_gdp <- inner_join(population_data, income_data, by = c("c3" , "year") )
 
-population_gdp <- afegir_desigualtat_full_data(population_gdp, year)
+population_gdp <- add_global_data(population_gdp, year)
 
-# Filter out countries that are not commun in both data frames.
+# Filter out countries that are not common in both data frames.
 
 common_countries <- intersect( population_gdp$c3, migration_table$c3_orig )
 migration_table <- migration_table |> filter(c3_orig %in% common_countries, c3_dest %in% common_countries) |> arrange(year, c3_orig, c3_dest) |> na.omit()
@@ -31,34 +35,41 @@ migration_table <- migration_table |> filter(c3_orig %in% common_countries, c3_d
 population_gdp <- population_gdp |> filter(c3 %in% common_countries) |> group_by(c3) |> arrange(year) |>
   mutate( popu_dif = lead(population) - population) |> ungroup()
 
-## 2. CALCULATE COUNTERFACTUALS
+## 2. CALCULATE COUNTERFACTUALS SCENARIOS
 
-# Creates a matrix where each row is combination of 0 and 1 of length 4. There are 2^4=16 possible combiantions so the matrix is 16x4.
+# Creates a matrix in which each row represents a combination of 0s and 1s of length 4 (e.g. (0,0,1,1), (0,1,1,1), ...).
+# There are 2^4 = 16 possible combinations, resulting in a 16x4 matrix.
 permus_matrix <- permuteGeneral(c(0,1), 4, TRUE)
 
-for(flow in flows_estiamtes){
+# Enters a loop to conduct the counterfactual study for each migration flows estimates available.
+for(flow in flows_estimates){
 
+ # Aggregates total emigration for each country (c3_orig).
   migration_contribution_out <- migration_table |> group_by(year, c3_orig) |>
     summarise( mig_out = sum(.data[[flow]]), .groups = "drop") |>
     rename(c3 = c3_orig)
+  # Aggregates total immigration for each country (c3_dest).
   migration_contribution_in <- migration_table |> group_by(year, c3_dest) |>
     summarise( mig_in = sum(.data[[flow]]), .groups = "drop") |>
     rename(c3 = c3_dest)
+  # Computes net migration for each country (immigration - emigration).
   migration_contribution <- migration_contribution_out |> left_join(migration_contribution_in, by = c("c3", "year")) |>
     mutate( mig_total = mig_in - mig_out )
-  
+
+  # Filtering up to 2015, that contains net migration during the period 2015-2020.
   migration_countries <- migration_contribution |>
     filter(year %in% target_years[target_years <= 2015]) |>
     distinct(c3, year) |>
     count(c3) |>
     filter(n == length(target_years[target_years <= 2015])) |>
     pull(c3)
-  
+  # Filter out countries that might not be present in both data sets.
   countries <- intersect( population_gdp$c3, migration_countries )
-  population_gdp_mig <- population_gdp_mig |> filter(c3 %in% countries) |> 
+  population_gdp_mig <- population_gdp |> filter(c3 %in% countries) |> 
     left_join(migration_contribution |> filter(c3 %in% countries), by= c("c3", "year")) |>
     mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
-  
+
+  # Initialize dataset
   counterfactuals = data.frame(
     Delta_BL = numeric(),
     Delta_WL = numeric(),
@@ -70,7 +81,10 @@ for(flow in flows_estiamtes){
     stringsAsFactors = FALSE)
   
   for (i in seq(from = 1990, to = 2015, by = 5)){
-  
+  # For example, if i = 1990; this calculates the L-theil or MLD index for all possible combinations of variables in 1990 and 1995.
+  # The variables are the GDP (B), the Within-country inequality (W) and the population, which is divided in Migration (M) and Natural (N) population growth.
+  # The possible combinations of variables in 1990 and 1995, result from each combination of 0 and 1.
+  # For (0,1,0,1), the L_theil is evaluated with the GDP OF 1990, with the within-country inequality of 1995, with the Migration of 1990 and the Natural growth of 1995.
     for (j in 1:nrow(permus_matrix)){
       Delta_BL <- as.numeric(i+5*permus_matrix[j,1])
       Delta_WL <- as.numeric(i+5*permus_matrix[j,2])
