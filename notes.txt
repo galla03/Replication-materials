@@ -1,0 +1,7 @@
+# General:
+Crete a readme.
+Separate the input variables in a txt file.
+Comment every file.
+Make consistent choosing between L or not
+
+#Specific:

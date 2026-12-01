@@ -1,0 +1,123 @@
+
+source("00_setup.R")
+
+# args <- commandArgs(trailingOnly = TRUE)
+# if (length(args) == 0) stop("No target years provided.")
+target_years <- seq(from = 1990, to = 2023, by = 5)
+
+# 1. Setup standard variables
+index_types <- c("L_theil", "T_theil", "CV2_theil")
+flows_estimates <- "mig_prev"
+possible_incomegroups <- c("Low income", "Lower middle income", "Upper middle income", "High income")
+theta_index <- 0
+ge_theta <- paste0("ge", theta_index)
+x_ge_theta <- paste0("x_", ge_theta)
+y_ge_theta <- paste0("y_", ge_theta)
+
+migration_table <- get_migration_data("input_data/mig_bilateral.csv") |>
+  mutate(period = 5 * floor(year / 5)) |>
+  group_by(c3_orig, c3_dest, period) |>
+  summarise(mig_prev = sum(mig_prev, na.rm = TRUE), .groups = "drop") |> rename( year = period) |> ungroup()
+
+population_data <- get_population_data(data_file_path = "input_data/WPP2024_GEN_F01_DEMOGRAPHIC_INDICATORS_FULL.xlsx", trg_years = target_years)
+
+income_data <- get_income_data(data_file_path = "input_data/wiidglobal_6.xlsx", filters = list(year = target_years)) |>
+  group_by(year) |> 
+  # mutate(c3 = fct_reorder(as.factor(c3), gdp)) |>
+  mutate(
+    c3 = fct_reorder(as.factor(c3), gdp),
+    quartile = floor((rank(gdp, ties.method = "first") - 1) * 4 / n()) + 1,
+    incomegroup = factor( quartile, levels = c(1, 2, 3, 4), labels = possible_incomegroups )
+  ) |> ungroup() |>
+  arrange(year, incomegroup, gdp)
+
+population_gdp <- inner_join(population_data, income_data, by = c("c3", "year")) |>
+  group_by(c3) |> 
+  arrange(year) |>
+  mutate(popu_dif = lead(population) - population) |> 
+  ungroup()
+
+population_gdp <- afegir_desigualtat_full_data(population_gdp, group_cols = year)
+population_gdp <- population_gdp |> filter(year %in% target_years)
+
+countries_grid <- population_gdp |>
+  distinct(year, c3) |>
+  rename(c3_orig = c3) |>
+  inner_join(
+    population_gdp |> distinct(year, c3) |> rename(c3_dest = c3),
+    by = "year", relationship = "many-to-many"
+  )
+
+countries_grid <- countries_grid |> 
+  left_join(
+    population_gdp |> select(c3, year, ge0, ge1, ge2, gdp, incomegroup, mu_global, ge0_global, ge1_global, ge2_global, total_population), 
+    by = c("c3_orig" = "c3", "year" = "year")
+  ) |>
+  rename(x_ge0 = ge0, x_ge1 = ge1, x_ge2 = ge2, x_gdp = gdp, x_incomegroup = incomegroup)
+
+countries_grid <- countries_grid |>
+  left_join(
+    population_gdp |> select(c3, year, ge0, ge1, ge2, gdp, incomegroup), 
+    by = c("c3_dest" = "c3", "year" = "year")
+  ) |>
+  rename(y_ge0 = ge0, y_ge1 = ge1, y_ge2 = ge2, y_gdp = gdp, y_incomegroup = incomegroup)
+
+countries_grid <- countries_grid |> 
+  group_by(year) |> 
+  mutate(
+    "bif_{ge_theta}" := bif_discret(
+      mu_i = x_gdp, mu_j = y_gdp, mu = mu_global,
+      ge_i = .data[[x_ge_theta]], ge_j = .data[[y_ge_theta]], 
+      ge = .data[[paste0(ge_theta, "_global")]],
+      tot_popu = total_population
+    )
+  ) |> ungroup()
+
+mig_income_popu_table <- migration_table |> 
+  inner_join(countries_grid, by = c("year", "c3_orig", "c3_dest")) |> 
+  na.omit()
+
+migration_contribution_out <- mig_income_popu_table |> group_by(year, c3_orig) |>
+  summarise( mig_out = sum(.data[[flows_estimates]]), .groups = "drop") |>
+  rename(c3 = c3_orig)
+migration_contribution_in <- mig_income_popu_table |> group_by(year, c3_dest) |>
+  summarise( mig_in = sum(.data[[flows_estimates]]), .groups = "drop") |>
+  rename(c3 = c3_dest)
+migration_contribution <- migration_contribution_out |> left_join(migration_contribution_in) |>
+  mutate( mig_total = (mig_in - mig_out) )
+
+population_gdp <- population_gdp |> group_by(c3) |> arrange(year) |>
+  mutate( popu_dif = lead(population) - population) |> ungroup()
+
+migration_contribution <- migration_contribution |> drop_na()
+countries <- intersect(population_gdp$c3, migration_contribution$c3)
+
+population_gdp <- population_gdp |> filter(c3 %in% countries) |> left_join(migration_contribution |> filter(c3 %in% countries), by= c("c3", "year")) |>
+  mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
+
+population_gdp <- population_gdp |> group_by(year) |> mutate( "if_{ge_theta}" := if_discret(
+  ge = .data[[ge_theta]], ge_global = .data[[paste0(ge_theta, "_global")]],
+  gdp = gdp, gdp_global = mu_global,
+  tot_popu = total_population) )
+
+natality_if_contribution <- population_gdp |> group_by( year, incomegroup ) |>
+  summarise(nat_ge = sum(nat_total * .data[[paste0("if_", ge_theta)]] * 100), .groups = "drop") |>
+  mutate( incomegroup = factor(incomegroup, levels = possible_incomegroups) ) |>
+  arrange(year, incomegroup)
+
+migration_bif_contribution <- mig_income_popu_table |> 
+  group_by(year, x_incomegroup, y_incomegroup) |>
+  summarise(mig_ge = sum(.data[[flows_estimates]] * .data[[paste0("bif_", ge_theta)]] * 100), .groups = "drop")
+
+wide_migration_bif_ctrn <- migration_bif_contribution |> 
+  mutate(
+    y_incomegroup = factor(y_incomegroup, levels = possible_incomegroups),
+    x_incomegroup = factor(x_incomegroup, levels = possible_incomegroups)
+  ) |>
+  pivot_wider(names_from = y_incomegroup, values_from = mig_ge, values_fill = 0) |>
+  select(year, x_incomegroup, all_of(possible_incomegroups)) |>
+  arrange(year, x_incomegroup) |>
+  rename(origin = x_incomegroup)
+
+save_to_excel(data = natality_if_contribution, sheet = "natality_times_if", excel_path = "results/aproxs.xlsx", overwritte = TRUE)
+save_to_excel(data = wide_migration_bif_ctrn, sheet = "migration_times_bif", excel_path = "results/aproxs.xlsx", overwritte = TRUE)
