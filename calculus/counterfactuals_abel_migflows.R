@@ -8,17 +8,14 @@ source("00_setup.R")
 # Set up common variables.
 index_types <- c("L_theil")
 flows_estiamtes <- "mig_prev"
-target_years <- seq(from = 1990, to = 2023, by = 5)
-analysis_years <- target_years[target_years <= 2015]
-target_years <- c(target_years, 2023)
+analysis_years <- seq(from = 1990, to = 2020, by = 5)
+target_years <- c(analysis_years, 2023)
 group <- c("Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL")
 
 ## 1. LOAD AND PREPARE DATA
 
-migration_table <- data.frame(read.csv("input_data/mig_bilateral.csv"))
-migration_table <- migration_table |> rename(year = Year, c3_orig = `Origin.ISO`, c3_dest = `Destination.ISO`) |> select( -X)
-
-migration_table <- migration_table |> mutate(period = 5 * floor(year / 5)) |>
+migration_table <- get_migration_data("input_data/mig_bilateral.csv") |> 
+  mutate(period = 5 * floor(year / 5)) |>
   group_by(c3_orig, c3_dest, period) |>
   summarise(mig_prev = sum(mig_prev, na.rm = TRUE), .groups = "drop") |> rename( year = period) |> ungroup()
 
@@ -28,9 +25,7 @@ income_data <- get_income_data( data_file_path = "input_data/wiidglobal_6.xlsx",
 
 # Join the population and income (and inequalities within-country) databases. And add the global data for each year (total population, inequality and gdp.)
 
-population_gdp <- inner_join(population_data, income_data, by = c("c3" , "year") )
-
-population_gdp <- add_global_data(population_gdp, year)
+population_gdp <- inner_join(population_data, income_data, by = c("c3" , "year") ) |> add_global_data(population_gdp, year)
 
 # Filter out countries that are not common in both data frames.
 
@@ -68,17 +63,25 @@ population_gdp <- population_gdp |> filter(c3 %in% countries) |> left_join(migra
   mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
 
 # We split the data by years.
-data_by_year <- split(population_gdp_mig, population_gdp_mig$year)
+data_by_year <- split(population_gdp, population_gdp$year)
 
 # Initialize a list to store the counterfactuals
 counterfactuals <- vector("list", nrow(permus_matrix) * length(analysis_years))
 index_cf <- 1
 
-for (i in seq(from = 1990, to = 2015, by = 5)){
+for (i in analysis_years){
+
+# Calculate the year difference between each year adn the next in the target list, as now it is not constantly 5-
+year_skip <- target_years[match(i, target_years) + 1] - i
+
+# For example, if i = 1990; this calculates the L-theil or MLD index for all possible combinations of variables in 1990 and 1995.
+# The variables are the GDP (B), the Within-country inequality (W) and the population, which is divided in Migration (M) and Natural (N) population growth.
+# The possible combinations of variables in 1990 and 1995, result from each combination of 0 and 1.
+# For (0,1,0,1), the L_theil is evaluated with the GDP OF 1990, with the within-country inequality of 1995, with the Migration of 1990 and the Natural growth of 1995.
 
   for (j in 1:nrow(permus_matrix)){
-    Delta_BL <- as.numeric(i+5*permus_matrix[j,1])
-    Delta_WL <- as.numeric(i+5*permus_matrix[j,2])
+    Delta_BL <- as.numeric(i+year_skip*permus_matrix[j,1])
+    Delta_WL <- as.numeric(i+year_skip*permus_matrix[j,2])
     popu_year <- as.numeric(i)
 
     gdp_data <- data_by_year[[as.character(Delta_BL)]]
@@ -88,52 +91,30 @@ for (i in seq(from = 1990, to = 2015, by = 5)){
 
     l <- calcular_desigualtat_data_by_vars(gdp_data$gdp, ge_data$ge0, pop_data$population, tipus = "L_theil")
 
-    row <- c(Delta_BL, Delta_WL, popu_year+5*permus_matrix[j,3], popu_year+5*permus_matrix[j,4], unlist(l))
-    index_cf <- nrow(counterfactuals) + 1
-    counterfactuals[index_cf, ] <- row
+    row <- c(Delta_BL, Delta_WL, popu_year+year_skip*permus_matrix[j,3], popu_year+year_skip*permus_matrix[j,4], unlist(l))
+    counterfactuals[[index_cf]] <- row
+    index_cf <- index_cf + 1
     }
   }
 
-for (j in 1:nrow(permus_matrix)){
-  Delta_BL <- as.numeric(2020+3*permus_matrix[j,1])
-  Delta_WL <- as.numeric(2020+3*permus_matrix[j,2])
-  popu_year <- as.numeric(2020)
+counterfactuals <- as.data.frame(do.call(rbind, counterfactuals)) |> distinct()
+names(counterfactuals) <- c( "Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL", "L_theil_within", "L_theil_between", "L_theil" )
 
-  gdp_data <- population_gdp |> filter(year == Delta_BL) |> arrange(c3)
-  ge_data <- population_gdp |> filter(year == Delta_WL) |> arrange(c3)
-  pop_data <- population_gdp |> filter(year == popu_year) |> arrange(c3) |> 
-    mutate( population = population + mig_total*permus_matrix[j,3] + nat_total*permus_matrix[j,4] )
+# Set up a data frame that maps each year with the year gap between it and the following target year.
+years_seq <- data.frame( years = analysis_years, skip = diff(target_years) )
 
-  l <- calcular_desigualtat_data_by_vars(gdp_data$gdp, ge_data$ge0, pop_data$population, tipus = "L_theil")
-
-  row <- c(Delta_BL, Delta_WL, popu_year+3*permus_matrix[j,3], popu_year+3*permus_matrix[j,4], unlist(l))
-  index_cf <- nrow(counterfactuals) + 1
-  counterfactuals[index_cf, ] <- row
-  }
-
-counterfactuals <- counterfactuals |> distinct()
-
-index_types <- c("L_theil")
-group <- c("Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL")
-
-graph <- create_graph(permus_matrix)
-years_seq <- seq(from = 1990, to = 2015, by = 5)
-
-all_differences <- years_seq |> map_dfr(~get_contributions(counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip=5)) |>
+# For each year, the functions get_contributions is ran. This returns the contribution of each variable in the L-theil
+# index variance. Please check the code in measures_utils.R for more detail on these computations.
+all_differences <- years_seq |> with( map2_dfr( .x = years, .y = skip,
+    .f = ~ get_contributions( counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip = .y ) ) ) |>
   arrange(year, Index) |>
-  select(year, Index, Contribution_group, Delta) |>
-  mutate(Years = sprintf("%s - %s", year, as.numeric(year) + 5), mig_estimate_type = flows_estiamtes)
+  select(year, skip, Index, Contribution_group, Delta) |>
+  mutate(Years = sprintf("%s - %s", year, as.numeric(year) + skip), mig_estimate_type = flows_estiamtes) |> select(-skip)
 
-difference_23 <- get_contributions(counterfactuals, group, graph, permus_matrix, 2020, index_types, year_skip=3) |>
-  arrange(year, Index) |>
-  select(year, Index, Contribution_group, Delta) |>
-  mutate(Years = sprintf("%s - %s", year, as.numeric(year) + 3), mig_estimate_type = flows_estiamtes)
-
-all_differences <- bind_rows(all_differences, difference_23)
-
-sum_data <- bind_rows(all_differences, difference_23) |>
-  group_by(year, Years, Index) |> summarise(Total_Delta = sum(Delta), .groups = "drop") |>
+# Aggregate all the contributions to retain the net L-theil variations every 5 and 3 years.
+sum_data <- all_differences |> group_by(year, Years, Index) |> summarise(Total_Delta = sum(Delta), .groups = "drop") |>
   mutate(mig_estimate_type = flows_estiamtes)
 
-save_to_excel(data = all_differences, sheet = "all_differences", excel_path = "results/counterfactuals_data.xlsx", overwritte = FALSE)
-save_to_excel(data = sum_data, sheet = "total_differences", excel_path = "results/counterfactuals_data.xlsx", overwritte = FALSE)
+# Save the dataframes in different excel sheets.
+save_to_excel(data = all_differences, sheet = "all_differences", excel_path = "results/counterfactuals_data.xlsx", overwritte = TRUE)
+save_to_excel(data = sum_data, sheet = "total_differences", excel_path = "results/counterfactuals_data.xlsx", overwritte = TRUE)

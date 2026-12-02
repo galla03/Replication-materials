@@ -13,11 +13,9 @@ datasets <- list(
 
   Migration_latest = list(
     url = paste0(
-      "https://data.humdata.org/dataset/e09595bd-f4c5-4a66-8130-5a05f14d5e64/",
-      "resource/67b2d6fc-ff4f-4d04-a75e-80e3de81b072/",
-      "download/international_migration_flow.csv"
+      "https://zenodo.org/records/18508919/files/mig_bilateral.csv?download=1"
     ),
-    file = "input_data/international_migration_flow.csv"
+    file = "input_data/mig_bilateral.csv"
   ) , 
 
   Migration_6method = list(
@@ -38,8 +36,10 @@ for (dataset in datasets) {
   }
 }
 
-if (!file.exists("input_data/bilat_mig.csv")){
+if (!file.exists("input_data/wiidglobal_6.xlsx")){
   message("Please go to: https://www.wider.unu.edu/database/world-income-inequality-database-wiid#WIIDcomp and download wiidglobal.xlsx (36.36 MB)")
+} else {
+  message("File is already downloaded: input_data/wiidglobal_6.xlsx")
 }
 
 # 00_setup.R

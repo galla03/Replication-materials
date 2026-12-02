@@ -1,6 +1,5 @@
-library(dplyr)
-library(rlang)
-library(tidyverse)
+# This file contains utilities regarding the evaluation of measures of inequalities, influence functions
+# and other methods used in the article.
 
 calcular_desigualtat_data_by_vars <- function(gdp_data, ge_data, pop_data, tipus = "L_theil") {
 
@@ -31,16 +30,19 @@ calcular_desigualtat_data_by_vars <- function(gdp_data, ge_data, pop_data, tipus
   return(resultat)
 }
 
+# Adding global variables.
 add_global_data <- function(data, group_cols) {
   data |> group_by(across({{ group_cols }})) |> mutate(
-      mu_global = sum(gdp * population_share),
-      total_population = sum(population),
+      mu_global = sum(gdp * population_share),    # Mean of GDP pc weighted by population
+      total_population = sum(population),         # Total population
+      # Unequality measures, as computed in the function above.
       ge0_global = sum(ge0 * population_share)/100 + sum(log(mu_global / gdp) * population_share),
       ge1_global = sum(ge1 * population_share * (gdp / mu_global))/100 + sum((gdp / mu_global) * log(gdp / mu_global) * population_share),
       ge2_global = sum(population_share * ge2 * (gdp / mu_global)^2)/100 + (1/2) * sum((gdp - mu_global)^2 * population_share) / (mu_global^2),
     ) |> ungroup()
 }
 
+# Creates the matrix that contains the weights of each differential that adds up in the variation of each counterfactual of the MLD index.
 create_graph <- function(pmatrix) {
 
   nr <- nrow(pmatrix)
@@ -64,9 +66,12 @@ create_graph <- function(pmatrix) {
 
 filter_all_indices <- function(data, col_names, permutation, year, year_skip, index_types){
 
+  # The permutation is transformed into the permutation of years.
+  # For example if year = 1990 and year_skip = 5, permu = (0,1,0,1) is mapped to (1990, 1995, 1990, 1995)
   target_years <- year + year_skip * permutation
 
-  filtres <- setNames(as.list(target_years), col_names) # Es crea una llista amb noms (columna = valor) per filtrar, per exemple list(low_year = 1990, lower_middle_year = 1995, ...)
+  # Creates a liost with the names (column = value) to be filtered. For example: list(low_year = 1990, lower_middle_year = 1995, ...)
+  filtres <- setNames(as.list(target_years), col_names)
 
   fila <- reduce(seq_along(filtres), function(d, i) { # seq_along(filtres) = seq(1:lenght(filtres))
     nom_col <- names(filtres)[i]
@@ -80,6 +85,7 @@ filter_all_indices <- function(data, col_names, permutation, year, year_skip, in
 }
 
 get_contributions <- function(data, col_names, graph_matrix, pmatrix, year, index_types, year_skip = 5){
+
   nr <- nrow(pmatrix)
   nc <- ncol(pmatrix)
   contrafacts_matrix <- apply(pmatrix, 1, filter_all_indices, data = data, col_names = col_names, year = year, year_skip = year_skip, index_types = index_types)
@@ -89,7 +95,7 @@ get_contributions <- function(data, col_names, graph_matrix, pmatrix, year, inde
   colnames(result) <- col_names
 
   result_df <- setNames(as.data.frame.table(result), c("Index", "Contribution_group", "Delta")) |> 
-    mutate(year = sprintf("%s", year), Delta = Delta /factorial(nc)) |>
+    mutate(year = sprintf("%s", year), Delta = Delta /factorial(nc), skip = year_skip) |>
     mutate(Index = factor(Index, levels = index_types), Contribution_group = factor(Contribution_group, levels = col_names))
 
   return(result_df)

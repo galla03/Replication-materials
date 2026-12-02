@@ -1,15 +1,25 @@
+# This script approximates the contributions of natural population growth and international migration
+# to changes in global income inequality using influence functions, disaggregated by income group.
+
+## 0. SET UP
+# Set up the common environment and load the functions in the /R folder.
 source("00_setup.R")
 
+# Set up common variables.
 target_years <- seq(from = 1990, to = 2023, by = 1)
-
-# Standard variables
-index_types <- c("L_theil", "T_theil", "CV2_theil")
+analysis_years <- target_years[target_years<=2022]
+index_types <- c("L_theil")
 flows_estimates <- "mig_prev"
 possible_incomegroups <- c("Low income", "Lower middle income", "Upper middle income", "High income")
 theta_index <- 0
 ge_theta <- paste0("ge", theta_index)
 x_ge_theta <- paste0("x_", ge_theta)
 y_ge_theta <- paste0("y_", ge_theta)
+permus_matrix <- permuteGeneral(c(0,1), 4, TRUE)
+graph <- create_graph(permus_matrix)
+group <- c("Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL")
+
+## 1. LOAD AND PREPARE DATA
 
 migration_table <- get_migration_data("input_data/mig_bilateral.csv") |> filter(year %in% target_years)
 
@@ -17,24 +27,38 @@ population_data <- get_population_data( data_file_path = "input_data/WPP2024_GEN
 
 income_data <- get_income_data( data_file_path = "input_data/wiidglobal_6.xlsx", filters = list(year = target_years, "incomegroup" = possible_incomegroups))
 
-population_gdp <- inner_join(population_data, income_data, by = c("c3", "year")) |>
-  group_by(year) |>
-  mutate(population_share = population / sum(population)) |>
-  ungroup() |>
-  group_by(c3) |> 
-  arrange(year) |>
-  mutate(popu_dif = lead(population) - population) |> 
-  ungroup()
+# Join the population and income (including within-country inequality) databases. Add global data for each year (total population, inequality and GDP).
 
-population_gdp <- add_global_data(population_gdp, group_cols = year)
-population_gdp <- population_gdp |> filter(year %in% target_years)
+population_gdp <- inner_join(population_data, income_data, by = c("c3" , "year") )
 
-population_gdp <- population_gdp |> group_by(year) |> mutate( "if_{ge_theta}" := if_discret(
-  ge = .data[[ge_theta]], ge_global = .data[[paste0(ge_theta, "_global")]],
-  gdp = gdp, gdp_global = mu_global,
-  tot_popu = total_population) ) |> ungroup()
+population_gdp <- add_global_data(population_gdp, year)
 
-# Xaraxa de parells de païssos
+# Filter out countries that are not common to both datasets.
+
+common_countries <- intersect( population_gdp$c3, union(migration_table$c3_orig, migration_table$c3_dest ) )
+migration_table <- migration_table |> filter(c3_orig %in% common_countries, c3_dest %in% common_countries)  |> arrange(year, c3_orig, c3_dest) |> na.omit()
+
+population_gdp <- population_gdp |> filter(c3 %in% common_countries) |> group_by(c3) |> arrange(year) |>
+  mutate( popu_dif = lead(population) - population) |> ungroup()
+
+migration_contribution_out <- migration_table |> group_by(year, c3_orig) |>
+  summarise( mig_out = sum(.data[[flows_estimates]]), .groups = "drop") |>
+  rename(c3 = c3_orig)
+migration_contribution_in <- migration_table |> group_by(year, c3_dest) |>
+  summarise( mig_in = sum(.data[[flows_estimates]]), .groups = "drop") |>
+  rename(c3 = c3_dest)
+migration_contribution <- migration_contribution_out |> left_join(migration_contribution_in, by = c("c3", "year")) |>
+  mutate( mig_total = (mig_in - mig_out) )
+
+migration_contribution <- migration_contribution |> drop_na()
+countries <- intersect(population_gdp$c3, migration_contribution$c3)
+
+population_gdp_mig <- population_gdp |> filter(c3 %in% countries) |> left_join(migration_contribution |> filter(c3 %in% countries), by= c("c3", "year")) |>
+  mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
+
+# Create a grid by cross-joining each country with every other country in each year. The resulting dataset contains one row for each possible pair of countries.
+# Within each pair, one country is designated as the origin (c3_orig) and the other as the destination (c3_dest)
+
 countries_grid <- population_gdp |>
   distinct(year, c3) |>
   rename(c3_orig = c3) |>
@@ -43,6 +67,8 @@ countries_grid <- population_gdp |>
     by = "year", relationship = "many-to-many"
   )
 
+# Add the prefix x_ to all variables corresponding to the origin country.
+
 countries_grid <- countries_grid |> 
   left_join(
     population_gdp |> select(c3, year, ge0, ge1, ge2, gdp, incomegroup, mu_global, ge0_global, ge1_global, ge2_global, total_population), 
@@ -50,12 +76,28 @@ countries_grid <- countries_grid |>
   ) |>
   rename(x_ge0 = ge0, x_ge1 = ge1, x_ge2 = ge2, x_gdp = gdp, x_incomegroup = incomegroup)
 
+# Add the prefix y_ to all variables corresponding to the destination country.
+
 countries_grid <- countries_grid |>
   left_join(
     population_gdp |> select(c3, year, ge0, ge1, ge2, gdp, incomegroup), 
     by = c("c3_dest" = "c3", "year" = "year")
   ) |>
   rename(y_ge0 = ge0, y_ge1 = ge1, y_ge2 = ge2, y_gdp = gdp, y_incomegroup = incomegroup)
+
+# Calculate the Influence Function for each country.
+
+population_gdp_mig <- population_gdp_mig |> group_by(year) |> mutate( "if_{ge_theta}" := if_discret(
+  ge = .data[[ge_theta]], ge_global = .data[[paste0(ge_theta, "_global")]],
+  gdp = gdp, gdp_global = mu_global,
+  tot_popu = total_population) ) |> ungroup()
+
+# Multiply and aggregate the results to approximate the contribution of natural growth to changes in global inequality.
+
+natality_contribution <- population_gdp_mig |> group_by(year) |>
+  summarise( nat_aprox = sum(nat_total * .data[[paste0("if_", ge_theta)]] * 100 ) , .groups = "drop")
+
+# Calculate the Bilateral Influence Function for each pair of countries.
 
 countries_grid <- countries_grid |> 
   group_by(year) |> 
@@ -68,108 +110,68 @@ countries_grid <- countries_grid |>
     )
   ) |> ungroup()
 
-mig_income_popu_table <- migration_table |> 
-  inner_join(countries_grid, by = c("year", "c3_orig", "c3_dest")) |> 
-  na.omit()
+# Multiply and aggregate the results to approximate the contribution of migration to changes in global inequality.
 
-migration_bif_contribution <- mig_income_popu_table |> 
-  group_by(year, x_incomegroup, y_incomegroup) |>
-  summarise(mig_ge = sum(.data[[flows_estimates]] * .data[[paste0("bif_", ge_theta)]] * 100), .groups = "drop")
+migration_contribution <- migration_table |> 
+  inner_join(countries_grid, by = c("year", "c3_orig", "c3_dest")) |> na.omit() |>  
+  group_by(year) |> summarise(mig_aprox = sum(.data[[flows_estimates]] * .data[[paste0("bif_", ge_theta)]] * 100), .groups = "drop")
 
-migration_contr_sums <- migration_bif_contribution |> group_by(year) |> summarise(mig_aprox = sum(mig_ge))
+mig_nat_tots_aprox <- migration_contribution |> left_join(natality_contribution, by = "year")
 
-# contrufactuals estiamtion of migration
+# Split the data by years.
+data_by_year <- split(population_gdp_mig, population_gdp_mig$year)
 
-index_types <- c("L_theil", "T_theil", "CV2_theil")
-flows_estiamtes <- "mig_prev"
+# Initialize a list to store the counterfactuals
+counterfactuals <- vector("list", nrow(permus_matrix) * length(analysis_years))
+index_cf <- 1
 
-migration_table <- data.frame(read.csv("input_data/mig_bilateral.csv"))
-migration_table <- migration_table |> rename(year = Year, c3_orig = `Origin.ISO`, c3_dest = `Destination.ISO`) |> select( -X) |> filter(year %in% target_years)
+for (i in analysis_years){
 
-permus_matrix <- permuteGeneral(c(0,1), 4, TRUE)
-
-cross_countries_popu_income <- population_gdp |> group_by(year, total_population, mu_global, ge0_global, ge1_global, ge2_global) |>
-  reframe( cross_join(pick(everything()), pick(everything()), suffix = c("_orig", "_dest"))) |> ungroup()
-
-common_countries <- intersect( cross_countries_popu_income$c3_orig, migration_table$c3_orig )
-migration_table <- migration_table |> filter(c3_orig %in% common_countries, c3_dest %in% common_countries)
-
-cross_countries_popu_income <- cross_countries_popu_income |> filter(c3_orig %in% common_countries, c3_dest %in% common_countries)
-
-mig_income_popu_table <- migration_table |> left_join(cross_countries_popu_income, by = c("year", "c3_orig", "c3_dest")) |> arrange(year, c3_orig, c3_dest) |> na.omit()
-
-migration_contribution_out <- mig_income_popu_table |> group_by(year, c3_orig) |>
-  summarise( mig_out = sum(.data[[flows_estiamtes]]), .groups = "drop") |>
-  rename(c3 = c3_orig)
-migration_contribution_in <- mig_income_popu_table |> group_by(year, c3_dest) |>
-  summarise( mig_in = sum(.data[[flows_estiamtes]]), .groups = "drop") |>
-  rename(c3 = c3_dest)
-migration_contribution <- migration_contribution_out |> left_join(migration_contribution_in, by= c("c3", "year")) |>
-  mutate( mig_total = (mig_in - mig_out) )
-
-migration_contribution <- migration_contribution |> drop_na() |> group_by(c3) |> ungroup()
-
-countries <- intersect(population_gdp$c3, migration_contribution$c3)
-population_gdp <- population_gdp |> filter(c3 %in% countries) |> left_join(migration_contribution |> filter(c3 %in% countries), by= c("c3", "year")) |>
-  mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
-
-natality_contribution <- population_gdp |> group_by(year, incomegroup) |> summarise( nat_cntb = sum(nat_total * .data[[paste0("if_", ge_theta)]] * 100 ) , .groups = "drop")
-natality_contr_sums <- natality_contribution |> group_by(year) |> summarise(nat_aprox = sum(nat_cntb))
-
-mig_nat_tots_aprox <- migration_contr_sums |> left_join(natality_contr_sums, by = "year")
-
-counterfactuals = data.frame(
-  GDP = numeric(),
-  GE = numeric(),
-  Migration = numeric(),
-  Natality = numeric(),
-  L_theil_within = numeric(),
-  L_theil_between = numeric(),
-  L_theil = numeric(),
-  stringsAsFactors = FALSE)
-
-for (i in seq(from = 1990, to = 2022, by = 1)){
+# For example, if i = 1990; this calculates the L-theil or MLD index for all possible combinations of variables in 1990 and 1995.
+# The variables are the GDP (B), the Within-country inequality (W) and the population, which is divided in Migration (M) and Natural (N) population growth.
+# The possible combinations of variables in 1990 and 1995, result from each combination of 0 and 1.
+# For (0,1,0,1), the L_theil is evaluated with the GDP OF 1990, with the within-country inequality of 1995, with the Migration of 1990 and the Natural growth of 1995.
 
   for (j in 1:nrow(permus_matrix)){
-    GDP <- as.numeric(i+permus_matrix[j,1])
-    GE <- as.numeric(i+permus_matrix[j,2])
+    Delta_BL <- as.numeric(i+permus_matrix[j,1])
+    Delta_WL <- as.numeric(i+permus_matrix[j,2])
     popu_year <- as.numeric(i)
 
-    gdp_data <- population_gdp |> filter(year == GDP) |> arrange(c3)
-    ge_data <- population_gdp |> filter(year == GE) |> arrange(c3)
-    pop_data <- population_gdp |> filter(year == popu_year) |> arrange(c3) |> 
+    gdp_data <- data_by_year[[as.character(Delta_BL)]]
+    ge_data <- data_by_year[[as.character(Delta_WL)]]
+    pop_data <- data_by_year[[as.character(popu_year)]] |> 
       mutate( population = population + mig_total*permus_matrix[j,3] + nat_total*permus_matrix[j,4] )
 
     l <- calcular_desigualtat_data_by_vars(gdp_data$gdp, ge_data$ge0, pop_data$population, tipus = "L_theil")
 
-    row <- c(GDP, GE, popu_year+permus_matrix[j,3], popu_year+permus_matrix[j,4], unlist(l))
-    index_cf <- nrow(counterfactuals) + 1
-    counterfactuals[index_cf, ] <- row
+    row <- c(Delta_BL, Delta_WL, popu_year+permus_matrix[j,3], popu_year+permus_matrix[j,4], unlist(l))
+    counterfactuals[[index_cf]] <- row
+    index_cf <- index_cf + 1
     }
   }
 
-counterfactuals <- counterfactuals |> distinct()
+counterfactuals <- as.data.frame(do.call(rbind, counterfactuals)) |> distinct()
+names(counterfactuals) <- c( "Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL", "L_theil_within", "L_theil_between", "L_theil" )
 
-index_types <- c("L_theil")
-group <- c("GDP", "GE", "Migration", "Natality")
-
-graph <- create_graph(permus_matrix)
-years_seq <- seq(from = 1990, to = 2021, by = 1)
-
-all_differences <- years_seq |> map_dfr(~get_contributions(counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip=1)) |>
+# For each year, the functions get_contributions is ran. This returns the contribution of each variable in the L-theil
+# index variance. Please check the code in measures_utils.R for more detail on these computations.
+all_differences <- analysis_years |> map_dfr(~get_contributions(counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip=1)) |>
   arrange(year, Index) |>
   select(year, Index, Contribution_group, Delta)
 
-migration_natality_tots <- all_differences |> filter(Contribution_group %in% c("Migration", "Natality")) |> 
+migration_natality_diff <- all_differences |> filter(Contribution_group %in% c("Migration", "Natality")) |> 
   mutate(Delta = Delta*100, year = as.numeric(year)) |> pivot_wider(names_from = Contribution_group, values_from = Delta, values_fill = 0)
 
-scatter_data <- migration_natality_tots |> left_join(mig_nat_tots_aprox, by= "year")
+scatter_data <- migration_natality_diff |> left_join(mig_nat_tots_aprox, by= "year")
 
+# Compute the pearson correlation coefficients between the BIF and IF aproximates of the miration and natural growth effects and the actual counterfactual.
 correlation_results <- data.frame(
   variables = c("Migration", "Natality"), 
   pearson_corr = c(cor(scatter_data$Migration, scatter_data$mig_aprox) ,
                     cor(scatter_data$Natality, scatter_data$nat_aprox))
   )
+
+## 3. STORE THE RESULTS
 
 save_to_excel(data = scatter_data, sheet = "nat_mig_aprox_real", excel_path = "results/scatters_abel_data.xlsx", overwritte = TRUE )
 save_to_excel(data = correlation_results, sheet = "aprox_real_correlations", excel_path = "results/scatters_abel_data.xlsx", overwritte = TRUE )
