@@ -4,13 +4,13 @@
 ## 0. SET UP
 # Set up the common enviornment and load the functionality in /R folder.
 source("00_setup.R")
-library("arrangements")
 
 # Set up common variables.
 flows_estimates <-  c("sd_drop_neg", "da_min_open", "sd_rev_neg", "mig_rate", "da_min_closed", "da_pb_closed")
 target_years <- seq(from = 1990, to = 2023, by = 5)
-
-permutations(r = 3, n = 3, v=1:3)
+analysis_years <- target_years[target_years <= 2015]
+index_types <- c("L_theil")
+group <- c("Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL")
 
 ## 1. LOAD AND PREPARE DATA
 
@@ -40,6 +40,9 @@ population_gdp <- population_gdp |> filter(c3 %in% common_countries) |> group_by
 # Creates a matrix in which each row represents a combination of 0s and 1s of length 4 (e.g. (0,0,1,1), (0,1,1,1), ...).
 # There are 2^4 = 16 possible combinations, resulting in a 16x4 matrix.
 permus_matrix <- permuteGeneral(c(0,1), 4, TRUE)
+# This creates the matrix with the weights that each summand will have in in each contribution group.
+# Each summand comes from a permutation in permus_matrix.
+graph <- create_graph(permus_matrix)
 
 # Enters a loop to conduct the counterfactual study for each migration flows estimates available.
 for(flow in flows_estimates){
@@ -58,10 +61,9 @@ for(flow in flows_estimates){
 
   # Filtering up to 2015, that contains net migration during the period 2015-2020.
   migration_countries <- migration_contribution |>
-    filter(year %in% target_years[target_years <= 2015]) |>
-    distinct(c3, year) |>
-    count(c3) |>
-    filter(n == length(target_years[target_years <= 2015])) |>
+    filter(year %in% analysis_years) |>
+    summarise(n_years = n_distinct(year), .by = c3) |>
+    filter(n_years == length(analysis_years)) |>
     pull(c3)
   # Filter out countries that might not be present in both data sets.
   countries <- intersect( population_gdp$c3, migration_countries )
@@ -69,60 +71,57 @@ for(flow in flows_estimates){
     left_join(migration_contribution |> filter(c3 %in% countries), by= c("c3", "year")) |>
     mutate( nat_total = popu_dif - mig_total ) |> arrange(year, c3)
 
-  # Initialize dataset
-  counterfactuals = data.frame(
-    Delta_BL = numeric(),
-    Delta_WL = numeric(),
-    Delta_ML = numeric(),
-    Delta_NL = numeric(),
-    L_theil_within = numeric(),
-    L_theil_between = numeric(),
-    L_theil = numeric(),
-    stringsAsFactors = FALSE)
-  
-  for (i in seq(from = 1990, to = 2015, by = 5)){
+  # We split the data by years.
+  data_by_year <- split(population_gdp_mig, population_gdp_mig$year)
+
+  # Initialize a list to store the counterfactuals
+  counterfactuals <- vector("list", nrow(permus_matrix) * length(analysis_years))
+  index_cf <- 1
+
+  for (i in analysis_years){
   # For example, if i = 1990; this calculates the L-theil or MLD index for all possible combinations of variables in 1990 and 1995.
   # The variables are the GDP (B), the Within-country inequality (W) and the population, which is divided in Migration (M) and Natural (N) population growth.
   # The possible combinations of variables in 1990 and 1995, result from each combination of 0 and 1.
   # For (0,1,0,1), the L_theil is evaluated with the GDP OF 1990, with the within-country inequality of 1995, with the Migration of 1990 and the Natural growth of 1995.
     for (j in 1:nrow(permus_matrix)){
+      
       Delta_BL <- as.numeric(i+5*permus_matrix[j,1])
       Delta_WL <- as.numeric(i+5*permus_matrix[j,2])
       popu_year <- as.numeric(i)
   
-      gdp_data <- population_gdp_mig |> filter(year == Delta_BL) |> arrange(c3)
-      ge_data <- population_gdp_mig |> filter(year == Delta_WL) |> arrange(c3)
-      pop_data <- population_gdp_mig |> filter(year == popu_year) |> arrange(c3) |> 
+      gdp_data <- data_by_year[[as.character(Delta_BL)]]
+      ge_data <- data_by_year[[as.character(Delta_WL)]]
+      pop_data <- data_by_year[[as.character(popu_year)]] |> 
         mutate( population = population + mig_total*permus_matrix[j,3] + nat_total*permus_matrix[j,4] )
   
       l <- calcular_desigualtat_data_by_vars(gdp_data$gdp, ge_data$ge0, pop_data$population, tipus = "L_theil")
 
       row <- c(Delta_BL, Delta_WL, popu_year+5*permus_matrix[j,3], popu_year+5*permus_matrix[j,4], unlist(l))
-      index_cf <- nrow(counterfactuals) + 1
-      counterfactuals[index_cf, ] <- row
+      counterfactuals[[index_cf]] <- row
+      index_cf <- index_cf + 1
       }
     }
-  
-  counterfactuals <- counterfactuals |> distinct()
-  
-  index_types <- c("L_theil")
-  group <- c("Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL")
-  
-  graph <- create_graph(permus_matrix)
-  years_seq <- seq(from = 1990, to = 2015, by = 5)
-  
-  all_differences <- years_seq |> map_dfr(~get_contributions(counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip=5)) |>
+
+  counterfactuals <- as.data.frame(do.call(rbind, counterfactuals)) |> distinct()
+  names(counterfactuals) <- c(
+    "Delta_BL", "Delta_WL", "Delta_ML", "Delta_NL",
+    "L_theil_within", "L_theil_between", "L_theil"
+  )
+
+  # For each year, the functions get_contributions is ran. This returns the contribution of each variable in the L-theil
+  # index variance. Please check the code in measures_utils.R for more detail on these computations.
+  all_differences <- analysis_years |> map_dfr(~get_contributions(counterfactuals, group, graph, permus_matrix, .x, index_types, year_skip=5)) |>
     arrange(year, Index) |>
     select(year, Index, Contribution_group, Delta) |>
     mutate(Years = sprintf("%s - %s", year, as.numeric(year) + 5), mig_estimate_type = flow)
   
+  # Aggregate all the contributions to retain the net L-theil variations every 5 years.
   sum_data <- all_differences |> group_by(year, Years, Index) |>
     summarise(Total_Delta = sum(Delta), .groups = "drop") |>
     mutate(mig_estimate_type = flow)
   
+  # Save the dataframes in different excel sheets.
   save_to_excel(data = all_differences, sheet = "all_differences", excel_path="results/counterfactuals_data.xlsx", overwritte = FALSE)
   save_to_excel(data = sum_data, sheet = "total_differences", excel_path="results/counterfactuals_data.xlsx", overwritte = FALSE)
-
-  population_gdp_mig <- population_gdp_mig |> select(-any_of(c("mig_in", "mig_out", "mig_total", "nat_total")))
 
 }
